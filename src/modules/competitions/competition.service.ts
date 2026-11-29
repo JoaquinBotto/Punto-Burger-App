@@ -34,6 +34,7 @@ import {
   getCompetitionById,
   getCompetitionByVenueAndDate,
   getActiveOpenCompetitionByVenue,
+  getLatestFinalizedCompetitionByVenue,
   createCompetitionRecord,
   createCompetitionBlueprintSlots,
   getCompetitionBlueprintSlots,
@@ -280,6 +281,17 @@ export async function getCurrentCompetition(
   }
 
   return current;
+}
+
+/**
+ * Obtiene la última competencia finalizada en el local para mostrar su podio histórico.
+ */
+export async function getLatestFinalizedCompetition(
+  db: DbClient,
+  venueId: string,
+  options?: { allowTest?: boolean }
+): Promise<Competition | null> {
+  return getLatestFinalizedCompetitionByVenue(db, venueId, options?.allowTest ?? false);
 }
 
 /**

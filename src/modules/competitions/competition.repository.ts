@@ -116,6 +116,24 @@ export async function getActiveOpenCompetitionByVenue(
   return comp ?? null;
 }
 
+export async function getLatestFinalizedCompetitionByVenue(
+  db: DbClient,
+  venueId: string,
+  allowTest = false
+): Promise<Competition | null> {
+  const conditions = [eq(competitions.venueId, venueId), eq(competitions.status, 'finalized')];
+  if (!allowTest) {
+    conditions.push(eq(competitions.isTest, false));
+  }
+  const [comp] = await db
+    .select()
+    .from(competitions)
+    .where(and(...conditions))
+    .orderBy(desc(competitions.updatedAt), desc(competitions.createdAt))
+    .limit(1);
+  return comp ?? null;
+}
+
 export async function getCompetitionEntry(
   db: DbClient,
   competitionId: string,

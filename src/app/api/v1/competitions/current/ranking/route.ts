@@ -4,6 +4,7 @@ import {
   getCurrentCompetition,
   getCompetitionRanking,
   getCompetitionById,
+  getLatestFinalizedCompetition,
 } from '@/modules/competitions';
 import { venues } from '@/db/schema';
 import { eq } from 'drizzle-orm';
@@ -14,20 +15,34 @@ export async function GET(request: NextRequest) {
   const competitionIdParam = searchParams.get('id');
   const allowTest = searchParams.get('allowTest') === 'true';
 
+  const [defaultVenue] = await db
+    .select({ id: venues.id })
+    .from(venues)
+    .where(eq(venues.slug, 'esperanza-central'))
+    .limit(1);
+
+  const venueId = defaultVenue?.id ?? '00000000-0000-0000-0000-000000000001';
+
   let competition = null;
 
   if (competitionIdParam) {
     competition = await getCompetitionById(db, competitionIdParam);
   } else {
-    const [defaultVenue] = await db
-      .select({ id: venues.id })
-      .from(venues)
-      .where(eq(venues.slug, 'esperanza-central'))
-      .limit(1);
-
-    const venueId = defaultVenue?.id ?? '00000000-0000-0000-0000-000000000001';
     competition = await getCurrentCompetition(db, venueId, { allowTest });
   }
+
+  const previousCompetition = await getLatestFinalizedCompetition(db, venueId, { allowTest });
+  const previousPodium = previousCompetition
+    ? await getCompetitionRanking(db, previousCompetition.id, 3)
+    : [];
+
+  const previousCompInfo = previousCompetition
+    ? {
+        id: previousCompetition.id,
+        name: previousCompetition.name,
+        localDate: previousCompetition.localDate,
+      }
+    : null;
 
   if (!competition) {
     return NextResponse.json(
@@ -35,6 +50,8 @@ export async function GET(request: NextRequest) {
         ok: true,
         competition: null,
         ranking: [],
+        previousCompetition: previousCompInfo,
+        previousPodium,
       },
       {
         status: 200,
@@ -61,6 +78,8 @@ export async function GET(request: NextRequest) {
         isTest: competition.isTest,
       },
       ranking,
+      previousCompetition: previousCompInfo,
+      previousPodium,
     },
     {
       status: 200,

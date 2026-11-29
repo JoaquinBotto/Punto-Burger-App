@@ -16,12 +16,20 @@ interface CompetitionRankingInfo {
   localDate: string | null;
 }
 
-interface RankingClientProps {
+export interface PreviousCompetitionInfo {
+  id: string;
+  name: string | null;
+  localDate: string | null;
+}
+
+export interface RankingClientProps {
   initialDate: string;
   initialRanking: PublicRankingTableItem[];
   initialContext: TableRankingContext | null;
   competition?: CompetitionRankingInfo | null;
   initialCompetitionRanking?: CompetitionRankingEntry[] | null;
+  initialPreviousCompetition?: PreviousCompetitionInfo | null;
+  initialPreviousPodium?: CompetitionRankingEntry[] | null;
 }
 
 export function RankingClient({
@@ -30,6 +38,8 @@ export function RankingClient({
   initialContext,
   competition: initialCompetition,
   initialCompetitionRanking,
+  initialPreviousCompetition,
+  initialPreviousPodium,
 }: RankingClientProps) {
   const [dateString, setDateString] = useState<string>(initialDate);
   const [ranking, setRanking] = useState<PublicRankingTableItem[]>(initialRanking);
@@ -39,6 +49,12 @@ export function RankingClient({
   );
   const [compRanking, setCompRanking] = useState<CompetitionRankingEntry[]>(
     initialCompetitionRanking ?? []
+  );
+  const [previousCompetition, setPreviousCompetition] = useState<PreviousCompetitionInfo | null>(
+    initialPreviousCompetition ?? null
+  );
+  const [previousPodium, setPreviousPodium] = useState<CompetitionRankingEntry[]>(
+    initialPreviousPodium ?? []
   );
   const [isUpdating, setIsUpdating] = useState<boolean>(false);
 
@@ -67,6 +83,12 @@ export function RankingClient({
                   localDate: data.competition.localDate,
                 });
                 setCompRanking(data.ranking);
+              }
+              if (data.previousPodium) {
+                setPreviousPodium(data.previousPodium);
+              }
+              if (data.previousCompetition) {
+                setPreviousCompetition(data.previousCompetition);
               }
             }
           }
@@ -130,7 +152,7 @@ export function RankingClient({
         </div>
 
         <h1 className="text-2xl sm:text-3xl font-black tracking-tight text-pb-charcoal uppercase">
-          {isCompetitionMode ? (competition?.name ?? 'Competencia de Hoy') : 'Ranking de Hoy'}
+          {isCompetitionMode ? 'Ranking de hoy — EN VIVO' : 'Ranking de Hoy'}
         </h1>
         <p className="mt-1 text-xs font-semibold text-pb-charcoal-muted">
           {isCompetitionMode
@@ -516,6 +538,88 @@ export function RankingClient({
                 )}
               </div>
             )}
+          </div>
+        )}
+
+        {/* ==============================================================================
+            PODIO DE LA JORNADA ANTERIOR (TOP 3 COMPACTO)
+           ============================================================================== */}
+        {previousPodium && previousPodium.length > 0 && (
+          <div className="mt-8 border-t border-pb-cream-border pt-6 text-left">
+            <div className="flex items-center justify-between mb-3 px-1">
+              <div>
+                <div className="flex items-center gap-1.5">
+                  <span className="text-base" aria-hidden="true">
+                    🏆
+                  </span>
+                  <h2 className="text-xs font-black uppercase tracking-wider text-pb-charcoal">
+                    Podio de la jornada anterior
+                  </h2>
+                </div>
+                <p className="text-[10px] font-semibold text-pb-charcoal-muted mt-0.5">
+                  {previousCompetition?.name ? `${previousCompetition.name} · ` : ''}Los 3 mejores
+                  equipos de la última jornada
+                </p>
+              </div>
+              <span className="rounded-full bg-stone-100 border border-stone-200 px-2 py-0.5 text-[9px] font-black uppercase tracking-wider text-pb-charcoal-muted">
+                Finalizado
+              </span>
+            </div>
+
+            <div className="space-y-2">
+              {previousPodium.slice(0, 3).map((entry) => {
+                const isGold = entry.position === 1;
+                const isSilver = entry.position === 2;
+
+                const borderClass = isGold
+                  ? 'border-2 border-pb-yellow-border bg-gradient-to-r from-amber-50 via-white to-amber-50/60'
+                  : isSilver
+                    ? 'border border-slate-300 bg-gradient-to-r from-slate-50 via-white to-slate-50'
+                    : 'border border-amber-600/40 bg-gradient-to-r from-orange-50 via-white to-orange-50/50';
+
+                const medal = isGold ? '🥇' : isSilver ? '🥈' : '🥉';
+                const badgeBg = isGold
+                  ? 'bg-pb-yellow text-white'
+                  : isSilver
+                    ? 'bg-slate-500 text-white'
+                    : 'bg-amber-700 text-white';
+
+                return (
+                  <div
+                    key={entry.entryId || `prev-${entry.position}`}
+                    className={`flex items-center justify-between rounded-xl p-3 shadow-2xs transition-transform ${borderClass}`}
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <span className="text-xl" aria-hidden="true">
+                        {medal}
+                      </span>
+                      <div>
+                        <span className="font-black text-xs sm:text-sm text-pb-charcoal block">
+                          {entry.displayName ?? entry.table}
+                        </span>
+                        <span className="text-[10px] font-semibold text-pb-charcoal-muted">
+                          {entry.roundsCompleted}/3 ciclos · {entry.correctCount} correctas
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="text-right">
+                      <span className="text-sm sm:text-base font-black text-pb-charcoal">
+                        {entry.totalScore}
+                      </span>
+                      <span className="text-[10px] font-bold text-pb-charcoal-muted ml-0.5">
+                        pts
+                      </span>
+                      <span
+                        className={`block rounded-full px-2 py-0.5 text-[9px] font-black uppercase text-center mt-0.5 ${badgeBg}`}
+                      >
+                        #{entry.position}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           </div>
         )}
 

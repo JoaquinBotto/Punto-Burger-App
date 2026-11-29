@@ -6,7 +6,11 @@ import {
   getDailyDateRange,
   getTableDailyRankingFromSessionCookie,
 } from '@/modules/rankings';
-import { getCurrentCompetition, getCompetitionRanking } from '@/modules/competitions';
+import {
+  getCurrentCompetition,
+  getCompetitionRanking,
+  getLatestFinalizedCompetition,
+} from '@/modules/competitions';
 import { venues } from '@/db/schema';
 import { eq } from 'drizzle-orm';
 import { RankingClient } from './ranking-client';
@@ -37,6 +41,22 @@ export default async function RankingPage() {
   // Comprobar si hay competencia oficial hoy (excluyendo test)
   const competition = await getCurrentCompetition(db, venueId, { allowTest: false });
 
+  // Obtener última competencia finalizada para mostrar su podio (TOP 3)
+  const previousCompetition = await getLatestFinalizedCompetition(db, venueId, {
+    allowTest: false,
+  });
+  const previousPodium = previousCompetition
+    ? await getCompetitionRanking(db, previousCompetition.id, 3)
+    : [];
+
+  const initialPreviousComp = previousCompetition
+    ? {
+        id: previousCompetition.id,
+        name: previousCompetition.name,
+        localDate: previousCompetition.localDate,
+      }
+    : null;
+
   if (competition && competition.status !== 'cancelled') {
     const compRanking = await getCompetitionRanking(db, competition.id);
 
@@ -55,6 +75,8 @@ export default async function RankingPage() {
           localDate: competition.localDate,
         }}
         initialCompetitionRanking={compRanking}
+        initialPreviousCompetition={initialPreviousComp}
+        initialPreviousPodium={previousPodium}
       />
     );
   }
@@ -82,6 +104,8 @@ export default async function RankingPage() {
       initialContext={tableContext}
       competition={null}
       initialCompetitionRanking={null}
+      initialPreviousCompetition={initialPreviousComp}
+      initialPreviousPodium={previousPodium}
     />
   );
 }

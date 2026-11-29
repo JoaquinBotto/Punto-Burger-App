@@ -108,4 +108,88 @@ describe('RankingClient (/ranking)', () => {
     expect(clearIntervalSpy).toHaveBeenCalled();
     vi.useRealTimers();
   });
+
+  it('muestra la sección "Ranking de hoy — EN VIVO" y el bloque compacto "Podio de la jornada anterior"', () => {
+    const mockPreviousPodium = [
+      {
+        position: 1,
+        entryId: 'entry-1',
+        table: 'Mesa 23',
+        tableCode: 'mesa-23',
+        groupName: 'Emma',
+        displayName: 'Mesa 23 · Emma',
+        totalScore: 4060,
+        roundsCompleted: 3,
+        correctCount: 27,
+        totalResponseTimeMs: 355000,
+        completedAt: '2026-11-29T01:35:50.509Z',
+        joinedAt: '2026-11-29T01:19:40.331Z',
+      },
+      {
+        position: 2,
+        entryId: 'entry-2',
+        table: 'Mesa 29',
+        tableCode: 'mesa-29',
+        groupName: 'Team Colón',
+        displayName: 'Mesa 29 · Team Colón',
+        totalScore: 3880,
+        roundsCompleted: 3,
+        correctCount: 26,
+        totalResponseTimeMs: 321000,
+        completedAt: '2026-11-28T01:42:18.502Z',
+        joinedAt: '2026-11-28T01:28:01.342Z',
+      },
+      {
+        position: 3,
+        entryId: 'entry-3',
+        table: 'Mesa 06',
+        tableCode: 'mesa-06',
+        groupName: 'Santo',
+        displayName: 'Mesa 06 · Santo',
+        totalScore: 3800,
+        roundsCompleted: 3,
+        correctCount: 25,
+        totalResponseTimeMs: 288000,
+        completedAt: '2026-11-29T02:14:40.763Z',
+        joinedAt: '2026-11-29T01:39:15.493Z',
+      },
+    ];
+
+    render(
+      <RankingClient
+        initialDate="2026-11-29"
+        initialRanking={[]}
+        initialContext={null}
+        competition={{
+          id: 'comp-today',
+          name: 'Competencia Punto Burger',
+          status: 'active',
+          timingMode: 'open',
+          startsAt: null,
+          endsAt: null,
+          localDate: null,
+        }}
+        initialCompetitionRanking={[]}
+        initialPreviousCompetition={{
+          id: 'comp-prev',
+          name: 'Competencia Anterior',
+          localDate: null,
+        }}
+        initialPreviousPodium={mockPreviousPodium}
+      />
+    );
+
+    // Sección 1: Ranking de hoy — EN VIVO
+    expect(screen.getByText('Ranking de hoy — EN VIVO')).toBeDefined();
+    expect(screen.getByText('Todavía no hay mesas puntuando en la competencia.')).toBeDefined();
+
+    // Sección 2: Podio de la jornada anterior
+    expect(screen.getByText('Podio de la jornada anterior')).toBeDefined();
+    expect(screen.getByText('Mesa 23 · Emma')).toBeDefined();
+    expect(screen.getByText('4060')).toBeDefined();
+    expect(screen.getByText('Mesa 29 · Team Colón')).toBeDefined();
+    expect(screen.getByText('3880')).toBeDefined();
+    expect(screen.getByText('Mesa 06 · Santo')).toBeDefined();
+    expect(screen.getByText('3800')).toBeDefined();
+  });
 });
