@@ -1,6 +1,16 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { env } from '@/lib/env';
-import { getClientIp, isIpAllowed, issuePresenceToken } from '@/lib/security/presence';
+import {
+  VENUE_PRESENCE_COOKIE_NAME,
+  VENUE_WIFI_PASSWORD,
+  VENUE_WIFI_SSID,
+  classifyPresenceFailure,
+  getClientIp,
+  isIpAllowed,
+  issuePresenceToken,
+  logPresenceRejection,
+  verifyPresenceToken,
+} from '@/lib/security/presence';
 import { getDb } from '@/db/client';
 import { venues } from '@/db/schema';
 import { eq } from 'drizzle-orm';
@@ -14,13 +24,29 @@ export async function POST(request: NextRequest) {
   const isPermitted = mode === 'off' || allowed;
 
   if (!isPermitted) {
+    const existingCookie = request.cookies.get(VENUE_PRESENCE_COOKIE_NAME)?.value;
+    const cookieValid = existingCookie ? Boolean(verifyPresenceToken(existingCookie)) : false;
+    const failure = classifyPresenceFailure(clientIp, Boolean(existingCookie), cookieValid);
+
+    logPresenceRejection({
+      endpoint: '/api/v1/presence/refresh',
+      headers: request.headers,
+      cookies: request.cookies,
+      reasonCode: failure.reasonCode,
+    });
+
     return NextResponse.json(
       {
         ok: false,
         verified: false,
         error: {
           code: 'PRESENCE_NOT_ALLOWED',
-          message: 'Conectate al Wi-Fi de Punto Burger para continuar jugando.',
+          reasonCode: failure.reasonCode,
+          message: failure.message,
+          wifi: {
+            ssid: VENUE_WIFI_SSID,
+            password: VENUE_WIFI_PASSWORD,
+          },
         },
       },
       {

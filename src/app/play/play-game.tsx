@@ -9,6 +9,7 @@ import {
   GameTimer,
   PrimaryButton,
 } from '@/components/ui';
+import { PresenceRefresher } from '@/components/presence/presence-refresher';
 
 import type {
   ActiveQuestionView,
@@ -86,39 +87,8 @@ export function PlayGame({ playData, initialState }: PlayGameProps) {
     }
   }, [router]);
 
-  // Si la partida ya está activa al montar y no teníamos pregunta, sincronizar asincrónicamente
-  useEffect(() => {
-    let active = true;
-    if (gameStatus === 'active' && !question) {
-      fetch('/api/v1/games/state', {
-        method: 'GET',
-        headers: { 'Cache-Control': 'no-cache' },
-      })
-        .then((res) => (res.ok ? res.json() : null))
-        .then((data: GameStateResult | null) => {
-          if (active && data?.ok) {
-            setGameStatus(data.game.status);
-            setCurrentPosition(data.game.currentPosition);
-            setTotalScore(data.game.totalScore);
-            setQuestion(data.question);
-            setFeedback(data.feedback);
-            setIsResolved(data.isResolved);
-            if (data.feedback?.selectedOption) {
-              setSelectedOption(data.feedback.selectedOption);
-            }
-          }
-        })
-        .catch((err) => {
-          console.error('Error al sincronizar estado de partida:', err);
-        });
-    }
-    return () => {
-      active = false;
-    };
-  }, [gameStatus, question]);
-
   // Utilidad para medir RTT y latencia en acciones disparadas por el usuario
-  const measureFetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+  const measureFetch = useCallback(async (input: RequestInfo | URL, init?: RequestInit) => {
     const tStart =
       typeof window !== 'undefined' &&
       window.performance &&
@@ -138,18 +108,91 @@ export function PlayGame({ playData, initialState }: PlayGameProps) {
     const rtt = Math.max(0, tEnd - tStart);
     setEstimatedLatencyMs(Math.round(rtt / 2));
 
-    return response;
-  };
+    return { response, rtt };
+  }, []);
 
-  // Iniciar partida (Comenzar)
+  // Fase 2 del protocolo sincronizado: activar la pregunta preparada y comenzar el plazo de 20s
+  const activatePendingQuestion = useCallback(
+    async (expectedPosition?: number) => {
+      const { response: actRes, rtt: activationRttMs } = await measureFetch(
+        '/api/v1/games/activate',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ expectedPosition }),
+        }
+      );
+
+      const actData = await actRes.json();
+      if (!actRes.ok || !actData.ok || !actData.question) {
+        throw new Error(actData?.error?.message || 'No se pudo activar la pregunta.');
+      }
+
+      if (typeof console !== 'undefined' && console.debug) {
+        console.debug('[timer-sync] question activated', {
+          position: actData.game?.currentPosition,
+          alreadyActivated: actData.alreadyActivated,
+          activationServerMs: actData.timing?.activationDurationMs,
+          activationRttMs: Math.round(activationRttMs),
+        });
+      }
+
+      setGameStatus('active');
+      setCurrentPosition(actData.game.currentPosition);
+      setQuestion(actData.question);
+      setIsResolved(false);
+      setFeedback(null);
+      setSelectedOption(null);
+    },
+    [measureFetch]
+  );
+
+  // Si la partida ya está activa al montar y no teníamos pregunta, sincronizar asincrónicamente
+  useEffect(() => {
+    let active = true;
+    if (gameStatus === 'active' && !question) {
+      fetch('/api/v1/games/state', {
+        method: 'GET',
+        headers: { 'Cache-Control': 'no-cache' },
+      })
+        .then((res) => (res.ok ? res.json() : null))
+        .then(async (data: GameStateResult | null) => {
+          if (!active || !data?.ok) return;
+
+          if (data.pendingActivation || (data.game.status === 'active' && !data.question)) {
+            await activatePendingQuestion(data.game.currentPosition);
+            return;
+          }
+
+          setGameStatus(data.game.status);
+          setCurrentPosition(data.game.currentPosition);
+          setTotalScore(data.game.totalScore);
+          setQuestion(data.question);
+          setFeedback(data.feedback);
+          setIsResolved(data.isResolved);
+          if (data.feedback?.selectedOption) {
+            setSelectedOption(data.feedback.selectedOption);
+          }
+        })
+        .catch((err) => {
+          console.error('Error al sincronizar estado de partida:', err);
+        });
+    }
+    return () => {
+      active = false;
+    };
+  }, [gameStatus, question, activatePendingQuestion]);
+
+  // Iniciar partida (Comenzar) usando protocolo de preparación + activación sincronizado
   const handleStartGame = async () => {
     setSubmitting(true);
     setErrorMessage(null);
 
     try {
-      const res = await measureFetch('/api/v1/games/start', {
+      const { response: res, rtt: prepRttMs } = await measureFetch('/api/v1/games/start', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deferActivation: true }),
       });
 
       const data = await res.json();
@@ -158,14 +201,27 @@ export function PlayGame({ playData, initialState }: PlayGameProps) {
         return;
       }
 
-      setGameStatus('active');
-      setCurrentPosition(data.game.currentPosition);
-      setQuestion(data.question);
-      setIsResolved(false);
-      setFeedback(null);
-      setSelectedOption(null);
-    } catch {
-      setErrorMessage('Ocurrió un error de red al iniciar la partida.');
+      if (typeof console !== 'undefined' && console.debug) {
+        console.debug('[timer-sync] start prepared', {
+          prepServerMs: data.timing?.prepDurationMs,
+          prepRttMs: Math.round(prepRttMs),
+        });
+      }
+
+      if (data.pendingActivation || !data.question) {
+        await activatePendingQuestion(data.game?.currentPosition ?? 1);
+      } else {
+        setGameStatus('active');
+        setCurrentPosition(data.game.currentPosition);
+        setQuestion(data.question);
+        setIsResolved(false);
+        setFeedback(null);
+        setSelectedOption(null);
+      }
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : 'Ocurrió un error de red al iniciar la partida.'
+      );
     } finally {
       setSubmitting(false);
     }
@@ -181,7 +237,7 @@ export function PlayGame({ playData, initialState }: PlayGameProps) {
     setErrorMessage(null);
 
     try {
-      const res = await measureFetch('/api/v1/games/answer', {
+      const { response: res } = await measureFetch('/api/v1/games/answer', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -203,7 +259,7 @@ export function PlayGame({ playData, initialState }: PlayGameProps) {
     } catch {
       // Manejo de error de red: recuperar feedback si la respuesta ya fue procesada por el servidor
       try {
-        const stateRes = await measureFetch('/api/v1/games/state', {
+        const { response: stateRes } = await measureFetch('/api/v1/games/state', {
           method: 'GET',
           headers: { 'Cache-Control': 'no-cache' },
         });
@@ -249,15 +305,16 @@ export function PlayGame({ playData, initialState }: PlayGameProps) {
     }
   }, [isResolved, gameStatus, refreshGameState]);
 
-  // Avanzar a la siguiente pregunta o ver resultados
+  // Avanzar a la siguiente pregunta o ver resultados usando protocolo sincronizado
   const handleAdvance = async () => {
     setSubmitting(true);
     setErrorMessage(null);
 
     try {
-      const res = await measureFetch('/api/v1/games/advance', {
+      const { response: res, rtt: prepRttMs } = await measureFetch('/api/v1/games/advance', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deferActivation: true }),
       });
 
       const data = await res.json();
@@ -271,17 +328,27 @@ export function PlayGame({ playData, initialState }: PlayGameProps) {
         return;
       }
 
-      if (data.question) {
+      if (typeof console !== 'undefined' && console.debug) {
+        console.debug('[timer-sync] advance prepared', {
+          position: data.currentPosition,
+          prepServerMs: data.timing?.prepDurationMs,
+          prepRttMs: Math.round(prepRttMs),
+        });
+      }
+
+      if (data.pendingActivation || !data.question) {
+        await activatePendingQuestion(data.currentPosition);
+      } else {
         setQuestion(data.question);
         setCurrentPosition(data.currentPosition);
         setIsResolved(false);
         setFeedback(null);
         setSelectedOption(null);
-      } else {
-        await refreshGameState();
       }
-    } catch {
-      setErrorMessage('Error al avanzar a la siguiente pregunta.');
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : 'Error al avanzar a la siguiente pregunta.'
+      );
     } finally {
       setSubmitting(false);
     }
@@ -413,6 +480,7 @@ export function PlayGame({ playData, initialState }: PlayGameProps) {
               </PrimaryButton>
             </div>
           </div>
+          {playData.mode === 'competition' && <PresenceRefresher />}
         </BrandCard>
       </main>
     );
@@ -650,6 +718,7 @@ export function PlayGame({ playData, initialState }: PlayGameProps) {
             </PrimaryButton>
           </div>
         )}
+        {playData.mode === 'competition' && <PresenceRefresher />}
       </BrandCard>
     </main>
   );

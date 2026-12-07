@@ -3,6 +3,7 @@
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { PrimaryButton } from '@/components/ui';
+import { PresenceRefresher } from '@/components/presence/presence-refresher';
 
 interface TableQrClaimClientProps {
   qrToken: string;
@@ -80,6 +81,7 @@ export function TableQrClaimClient({
 
   return (
     <div className="mt-6 flex flex-col items-center">
+      <PresenceRefresher silent={!isCompetitionActive} />
       {isCompetitionActive && (
         <div className="mb-4 w-full rounded-2xl border-2 border-pb-yellow bg-pb-yellow/10 p-4 text-left shadow-xs">
           <div className="flex items-center gap-1.5 text-xs font-black uppercase tracking-wider text-pb-yellow-dark">

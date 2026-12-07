@@ -219,7 +219,7 @@ describe('Gameplay Service (PPA-013)', () => {
       expect(result.ok).toBe(true);
       expect(result.game.status).toBe('active');
       expect(result.game.currentPosition).toBe(1);
-      expect(result.question.position).toBe(1);
+      expect(result.question?.position).toBe(1);
 
       // Verifica 20 segundos autoritativos en servidor
       expect(updateTimingSpy).toHaveBeenCalledWith(

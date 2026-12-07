@@ -1,8 +1,17 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { checkPresence } from '@/lib/security/presence';
+import { checkPresence, logPresenceRejection } from '@/lib/security/presence';
 
 export async function GET(request: NextRequest) {
   const result = checkPresence(request.headers, request.cookies);
+
+  if (result.mode === 'enforce' && !result.verified && result.reasonCode) {
+    logPresenceRejection({
+      endpoint: '/api/v1/presence/status',
+      headers: request.headers,
+      cookies: request.cookies,
+      reasonCode: result.reasonCode,
+    });
+  }
 
   return NextResponse.json(
     {
@@ -11,6 +20,9 @@ export async function GET(request: NextRequest) {
         mode: result.mode,
         verified: result.verified,
         required: result.required,
+        reason: result.reason,
+        reasonCode: result.reasonCode,
+        wifi: result.wifi,
       },
     },
     {

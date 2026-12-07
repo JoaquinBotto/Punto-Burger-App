@@ -48,6 +48,7 @@ import {
 } from './errors';
 
 import type {
+  ActivateQuestionResult,
   ActiveQuestionView,
   AdvanceGameResult,
   AnswerFeedbackView,
@@ -83,17 +84,34 @@ function sanitizeQuestion(
   };
 }
 
+export interface StartOrAdvanceOptions {
+  explicitNow?: Date;
+  deferActivation?: boolean;
+}
+
+function normalizeStartOrAdvanceOptions(
+  explicitNowOrOptions?: Date | StartOrAdvanceOptions
+): StartOrAdvanceOptions {
+  if (explicitNowOrOptions instanceof Date) {
+    return { explicitNow: explicitNowOrOptions, deferActivation: false };
+  }
+  return explicitNowOrOptions ?? {};
+}
+
 /**
  * Inicia la partida congelada transaccionalmente:
  * - Pasa status de 'created' a 'active'.
- * - Inicia temporizador para la pregunta 1 (server NOW + 20s).
+ * - En modo deferActivation=true, completa la preparación sin iniciar el temporizador ni revelar el contenido
+ *   hasta que el dispositivo invoque activateQuestion().
  * - Es idempotente si la partida ya está activa.
  */
 export async function startGame(
   db: Database,
   rawCookieToken: string | undefined,
-  explicitNow?: Date
+  explicitNowOrOptions?: Date | StartOrAdvanceOptions
 ): Promise<StartGameResult> {
+  const prepStartMs = Date.now();
+  const { explicitNow, deferActivation } = normalizeStartOrAdvanceOptions(explicitNowOrOptions);
   const now = explicitNow ?? new Date();
   if (!rawCookieToken || rawCookieToken.trim() === '') {
     throw new SessionNotFoundError();
@@ -135,26 +153,44 @@ export async function startGame(
 
     // Idempotencia si ya está activa
     if (lockedGame.status === 'active') {
-      const q1 = await getGameQuestionByPosition(tx, lockedGame.id, 1);
-      if (!q1) {
+      const currentPosition = lockedGame.currentQuestionIndex + 1;
+      const currentQ = await getGameQuestionByPosition(tx, lockedGame.id, currentPosition);
+      if (!currentQ) {
         throw new GameSequenceIntegrityError();
       }
 
+      if (deferActivation && currentQ.presentedAt === null) {
+        return {
+          ok: true,
+          pendingActivation: true,
+          game: {
+            id: lockedGame.id,
+            status: 'active',
+            currentQuestionIndex: lockedGame.currentQuestionIndex,
+            currentPosition,
+          },
+          question: null,
+          timing: { prepDurationMs: Date.now() - prepStartMs },
+        };
+      }
+
       let alias: string | null = null;
-      if (q1.targetParticipantId) {
-        const p = await getParticipantById(tx, q1.targetParticipantId);
+      if (currentQ.targetParticipantId) {
+        const p = await getParticipantById(tx, currentQ.targetParticipantId);
         alias = p?.alias ?? null;
       }
 
       return {
         ok: true,
+        pendingActivation: false,
         game: {
           id: lockedGame.id,
           status: 'active',
           currentQuestionIndex: lockedGame.currentQuestionIndex,
-          currentPosition: lockedGame.currentQuestionIndex + 1,
+          currentPosition,
         },
-        question: sanitizeQuestion(q1, alias, now),
+        question: sanitizeQuestion(currentQ, alias, explicitNow ?? new Date()),
+        timing: { prepDurationMs: Date.now() - prepStartMs },
       };
     }
 
@@ -172,7 +208,45 @@ export async function startGame(
       throw new GameSequenceIntegrityError();
     }
 
-    // Configurar temporizador autoritativo de servidor para la pregunta 1
+    let alias: string | null = null;
+    if (q1.targetParticipantId) {
+      const p = await getParticipantById(tx, q1.targetParticipantId);
+      alias = p?.alias ?? null;
+    }
+
+    if (deferActivation) {
+      await updateGameSessionStatus(tx, lockedGame.id, 'active', now);
+
+      await createAuditEvent(tx, {
+        venueId: session.venueId,
+        eventType: 'game_started',
+        entityType: 'game_session',
+        entityId: lockedGame.id,
+        actorType: 'device',
+        actorId: device.id,
+        metadata: {
+          gameSessionId: lockedGame.id,
+          firstQuestionId: q1.questionId,
+          deferredActivation: true,
+          prepDurationMs: Date.now() - prepStartMs,
+        },
+      });
+
+      return {
+        ok: true,
+        pendingActivation: true,
+        game: {
+          id: lockedGame.id,
+          status: 'active',
+          currentQuestionIndex: 0,
+          currentPosition: 1,
+        },
+        question: null,
+        timing: { prepDurationMs: Date.now() - prepStartMs },
+      };
+    }
+
+    // Modo compatibilidad directa: capturar presentedAt tras completar las consultas previas
     const presentedAt = explicitNow ?? new Date();
     const expiresAt = new Date(presentedAt.getTime() + QUESTION_DURATION_MS);
     await updateGameQuestionTiming(tx, q1.id, presentedAt, expiresAt);
@@ -196,12 +270,6 @@ export async function startGame(
       },
     });
 
-    let alias: string | null = null;
-    if (q1.targetParticipantId) {
-      const p = await getParticipantById(tx, q1.targetParticipantId);
-      alias = p?.alias ?? null;
-    }
-
     const updatedQ1: GameQuestion = {
       ...q1,
       presentedAt,
@@ -210,6 +278,7 @@ export async function startGame(
 
     return {
       ok: true,
+      pendingActivation: false,
       game: {
         id: lockedGame.id,
         status: 'active',
@@ -217,6 +286,134 @@ export async function startGame(
         currentPosition: 1,
       },
       question: sanitizeQuestion(updatedQ1, alias, explicitNow ?? new Date()),
+      timing: { prepDurationMs: Date.now() - prepStartMs },
+    };
+  });
+}
+
+/**
+ * Activa la pregunta actual de la partida si aún no fue activada (presentedAt === null),
+ * iniciando el plazo autoritativo de 20 segundos justo al entregarla al dispositivo.
+ * Es idempotente y nunca reinicia ni extiende un plazo ya iniciado.
+ */
+export async function activateQuestion(
+  db: Database,
+  rawCookieToken: string | undefined,
+  options?: { expectedPosition?: number; explicitNow?: Date }
+): Promise<ActivateQuestionResult> {
+  const actStartMs = Date.now();
+  const now = options?.explicitNow ?? new Date();
+  if (!rawCookieToken || rawCookieToken.trim() === '') {
+    throw new SessionNotFoundError();
+  }
+
+  const resolved = await resolveSessionFromCookie(db, rawCookieToken, now);
+  if (!resolved) {
+    throw new SessionExpiredError();
+  }
+
+  const { device, session } = resolved;
+  if (device.status !== 'active' || session.activeDeviceId !== device.id) {
+    throw new DeviceNotActiveError();
+  }
+
+  const gameSession = await getGameSessionByTableSessionId(db, session.id);
+  if (!gameSession) {
+    throw new GameNotFoundError();
+  }
+
+  if (gameSession.status === 'completed') {
+    throw new GameAlreadyCompletedError();
+  }
+
+  return db.transaction(async (tx) => {
+    const [lockedGame] = await tx
+      .select()
+      .from(gameSessions)
+      .where(eq(gameSessions.id, gameSession.id))
+      .for('update');
+
+    if (!lockedGame) {
+      throw new GameNotFoundError();
+    }
+
+    if (lockedGame.status === 'completed') {
+      throw new GameAlreadyCompletedError();
+    }
+
+    if (lockedGame.status !== 'active') {
+      throw new GameNotActiveError('La partida no está activa.');
+    }
+
+    const currentPosition = lockedGame.currentQuestionIndex + 1;
+    const question = await getGameQuestionByPosition(tx, lockedGame.id, currentPosition);
+    if (!question) {
+      throw new GameSequenceIntegrityError();
+    }
+
+    let alias: string | null = null;
+    if (question.targetParticipantId) {
+      const p = await getParticipantById(tx, question.targetParticipantId);
+      alias = p?.alias ?? null;
+    }
+
+    // Protección anti-reload e idempotencia: nunca reiniciar ni extender si ya fue activada
+    if (question.presentedAt !== null && question.expiresAt !== null) {
+      return {
+        ok: true,
+        alreadyActivated: true,
+        game: {
+          id: lockedGame.id,
+          status: 'active',
+          currentQuestionIndex: lockedGame.currentQuestionIndex,
+          currentPosition,
+        },
+        question: sanitizeQuestion(question, alias, options?.explicitNow ?? new Date()),
+        timing: {
+          activationDurationMs: Date.now() - actStartMs,
+        },
+      };
+    }
+
+    const presentedAt = options?.explicitNow ?? new Date();
+    const expiresAt = new Date(presentedAt.getTime() + QUESTION_DURATION_MS);
+    await updateGameQuestionTiming(tx, question.id, presentedAt, expiresAt);
+
+    await createAuditEvent(tx, {
+      venueId: session.venueId,
+      eventType: 'question_presented',
+      entityType: 'game_question',
+      entityId: question.id,
+      actorType: 'device',
+      actorId: device.id,
+      metadata: {
+        gameSessionId: lockedGame.id,
+        position: currentPosition,
+        presentedAt: presentedAt.toISOString(),
+        expiresAt: expiresAt.toISOString(),
+        activationDurationMs: Date.now() - actStartMs,
+      },
+    });
+
+    const updatedQuestion: GameQuestion = {
+      ...question,
+      presentedAt,
+      expiresAt,
+    };
+
+    return {
+      ok: true,
+      alreadyActivated: false,
+      game: {
+        id: lockedGame.id,
+        status: 'active',
+        currentQuestionIndex: lockedGame.currentQuestionIndex,
+        currentPosition,
+      },
+      question: sanitizeQuestion(updatedQuestion, alias, options?.explicitNow ?? new Date()),
+      timing: {
+        activationDurationMs: Date.now() - actStartMs,
+      },
     };
   });
 }
@@ -321,6 +518,18 @@ export async function getGameState(
   }
 
   let answer = await getAnswerByGameQuestionId(db, currentQuestion.id);
+
+  // Si la pregunta fue preparada pero aún no activada, no revelar contenido ni iniciar plazo
+  if (!answer && currentQuestion.presentedAt === null) {
+    return {
+      ok: true,
+      pendingActivation: true,
+      game: baseGameInfo,
+      question: null,
+      feedback: null,
+      isResolved: false,
+    };
+  }
 
   // Normalización perezosa si expiró y no tiene respuesta
   if (!answer && currentQuestion.expiresAt && now.getTime() > currentQuestion.expiresAt.getTime()) {
@@ -488,6 +697,10 @@ export async function submitAnswer(
     const question = await getGameQuestionByPosition(tx, lockedGame.id, currentPosition);
     if (!question) {
       throw new GameSequenceIntegrityError();
+    }
+
+    if (!question.presentedAt && !question.expiresAt) {
+      throw new GameNotActiveError('La pregunta aún no fue activada para responder.');
     }
 
     if (
@@ -713,8 +926,10 @@ export async function submitAnswer(
 export async function advanceGame(
   db: Database,
   rawCookieToken: string | undefined,
-  explicitNow?: Date
+  explicitNowOrOptions?: Date | StartOrAdvanceOptions
 ): Promise<AdvanceGameResult> {
+  const prepStartMs = Date.now();
+  const { explicitNow, deferActivation } = normalizeStartOrAdvanceOptions(explicitNowOrOptions);
   const now = explicitNow ?? new Date();
   if (!rawCookieToken || rawCookieToken.trim() === '') {
     throw new SessionNotFoundError();
@@ -811,6 +1026,25 @@ export async function advanceGame(
         throw new GameSequenceIntegrityError();
       }
 
+      let alias: string | null = null;
+      if (nextQuestion.targetParticipantId) {
+        const p = await getParticipantById(tx, nextQuestion.targetParticipantId);
+        alias = p?.alias ?? null;
+      }
+
+      if (deferActivation) {
+        return {
+          ok: true,
+          advanced: true,
+          completed: false,
+          pendingActivation: true,
+          currentQuestionIndex: nextIndex,
+          currentPosition: nextPosition,
+          question: null,
+          timing: { prepDurationMs: Date.now() - prepStartMs },
+        };
+      }
+
       const presentedAt = explicitNow ?? new Date();
       const expiresAt = new Date(presentedAt.getTime() + QUESTION_DURATION_MS);
       await updateGameQuestionTiming(tx, nextQuestion.id, presentedAt, expiresAt);
@@ -830,12 +1064,6 @@ export async function advanceGame(
         },
       });
 
-      let alias: string | null = null;
-      if (nextQuestion.targetParticipantId) {
-        const p = await getParticipantById(tx, nextQuestion.targetParticipantId);
-        alias = p?.alias ?? null;
-      }
-
       const updatedNextQuestion: GameQuestion = {
         ...nextQuestion,
         presentedAt,
@@ -846,9 +1074,11 @@ export async function advanceGame(
         ok: true,
         advanced: true,
         completed: false,
+        pendingActivation: false,
         currentQuestionIndex: nextIndex,
         currentPosition: nextPosition,
         question: sanitizeQuestion(updatedNextQuestion, alias, explicitNow ?? new Date()),
+        timing: { prepDurationMs: Date.now() - prepStartMs },
       };
     }
 

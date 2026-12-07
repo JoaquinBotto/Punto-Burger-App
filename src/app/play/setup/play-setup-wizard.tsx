@@ -284,6 +284,25 @@ export default function PlaySetupWizard({
         setSetupSaved(true);
       }
 
+      // 2.5 Nueva verificación y renovación de presencia Wi-Fi antes de inscribirse
+      try {
+        const presenceRes = await fetch('/api/v1/presence/refresh', {
+          method: 'POST',
+          cache: 'no-store',
+        });
+        if (presenceRes.status === 403) {
+          const presenceData = await presenceRes.json();
+          setPrepareError(
+            presenceData?.error?.message ||
+              'Conectate al Wi-Fi "Punto Burger" (contraseña "papasfritas") para inscribirte.'
+          );
+          setIsPreparing(false);
+          return;
+        }
+      } catch {
+        // Error transitorio de red: continuar y dejar que /join valide con cookie o reintente
+      }
+
       // 3. Unirse a la competencia (idempotente)
       const joinRes = await fetch('/api/v1/competitions/current/join', {
         method: 'POST',
@@ -293,7 +312,8 @@ export default function PlaySetupWizard({
       if (!joinRes.ok || !joinData.ok) {
         const msg =
           joinData?.error?.code === 'PRESENCE_REQUIRED'
-            ? 'Conectate al Wi-Fi de Punto Burger para continuar.'
+            ? joinData?.error?.message ||
+              'Conectate al Wi-Fi "Punto Burger" (contraseña "papasfritas") para continuar.'
             : joinData?.error?.message || 'Error al registrarse en la competencia.';
         setPrepareError(msg);
         setIsPreparing(false);

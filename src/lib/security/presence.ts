@@ -2,6 +2,11 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { env } from '@/lib/env';
 
 export const VENUE_PRESENCE_COOKIE_NAME = 'pb_venue_presence';
+export const VENUE_WIFI_SSID = 'Punto Burger';
+export const VENUE_WIFI_PASSWORD = 'papasfritas';
+
+export type PresenceFailureReasonCode =
+  'ipv6_unlisted' | 'cookie_expired_or_invalid' | 'ip_not_allowed';
 
 export interface PresencePayload {
   venueId: string;
@@ -15,6 +20,11 @@ export interface PresenceCheckResult {
   required: boolean;
   expiresAt?: string;
   reason?: string;
+  reasonCode?: PresenceFailureReasonCode;
+  wifi?: {
+    ssid: string;
+    password: string;
+  };
 }
 
 /**
@@ -29,24 +39,35 @@ function getPresenceSecret(): string {
 }
 
 /**
+ * Normaliza direcciones IP (incluyendo IPv4-mapeadas en IPv6 como ::ffff:186.0.248.37).
+ */
+export function normalizeIp(ip: string): string {
+  const trimmed = ip.trim();
+  if (trimmed.toLowerCase().startsWith('::ffff:')) {
+    return trimmed.slice(7);
+  }
+  return trimmed;
+}
+
+/**
  * Extrae la IP real del cliente respetando estrictamente el encabezado
  * inyectado y sobreescrito por Nginx (X-PB-Client-IP).
  */
 export function getClientIp(headers: Headers): string {
   const pbIp = headers.get('x-pb-client-ip');
   if (pbIp && pbIp.trim() !== '') {
-    return pbIp.trim();
+    return normalizeIp(pbIp);
   }
 
   const forwarded = headers.get('x-forwarded-for');
   if (forwarded && forwarded.trim() !== '') {
     const first = forwarded.split(',')[0]?.trim();
-    if (first) return first;
+    if (first) return normalizeIp(first);
   }
 
   const realIp = headers.get('x-real-ip');
   if (realIp && realIp.trim() !== '') {
-    return realIp.trim();
+    return normalizeIp(realIp);
   }
 
   return '127.0.0.1';
@@ -84,10 +105,10 @@ export function isIpAllowed(clientIp: string, allowedListRaw: string): boolean {
     return false;
   }
 
-  const trimmedIp = clientIp.trim();
+  const trimmedIp = normalizeIp(clientIp);
   const allowedEntries = allowedListRaw
     .split(',')
-    .map((e) => e.trim())
+    .map((e) => normalizeIp(e))
     .filter((e) => e.length > 0);
 
   for (const entry of allowedEntries) {
@@ -101,6 +122,68 @@ export function isIpAllowed(clientIp: string, allowedListRaw: string): boolean {
   }
 
   return false;
+}
+
+/**
+ * Clasifica el motivo de rechazo de presencia sin exponer secretos ni tokens.
+ */
+export function classifyPresenceFailure(
+  clientIp: string,
+  hadCookie: boolean,
+  cookieValid: boolean
+): { reasonCode: PresenceFailureReasonCode; message: string } {
+  const isIpv6 = clientIp.includes(':') && !clientIp.toLowerCase().startsWith('::ffff:');
+  if (isIpv6) {
+    return {
+      reasonCode: 'ipv6_unlisted',
+      message: `Conectate al Wi-Fi "${VENUE_WIFI_SSID}" (contraseña "${VENUE_WIFI_PASSWORD}") y desactivá datos móviles o Private Relay si seguís viendo este aviso.`,
+    };
+  }
+  if (hadCookie && !cookieValid) {
+    return {
+      reasonCode: 'cookie_expired_or_invalid',
+      message: `Tu verificación de Wi-Fi venció. Conectate a la red "${VENUE_WIFI_SSID}" (contraseña "${VENUE_WIFI_PASSWORD}") y reintentá.`,
+    };
+  }
+  return {
+    reasonCode: 'ip_not_allowed',
+    message: `Conectate al Wi-Fi "${VENUE_WIFI_SSID}" (contraseña "${VENUE_WIFI_PASSWORD}") para continuar jugando.`,
+  };
+}
+
+/**
+ * Registra un evento de diagnóstico ante rechazo de presencia sin exponer tokens ni secretos.
+ */
+export function logPresenceRejection(params: {
+  endpoint: string;
+  headers: Headers;
+  cookies: { get(name: string): { value: string } | undefined };
+  venueId?: string;
+  reasonCode: PresenceFailureReasonCode;
+}): void {
+  const clientIp = getClientIp(params.headers);
+  const ipFamily = clientIp.includes(':') ? 'ipv6' : 'ipv4';
+  const hasCookie = Boolean(params.cookies.get(VENUE_PRESENCE_COOKIE_NAME)?.value);
+  const xff = params.headers.get('x-forwarded-for');
+  const xRealIp = params.headers.get('x-real-ip');
+  const xPbIp = params.headers.get('x-pb-client-ip');
+  const ua = params.headers.get('user-agent') ?? '';
+
+  console.warn('[presence-rejected]', {
+    endpoint: params.endpoint,
+    mode: env.VENUE_PRESENCE_MODE,
+    reasonCode: params.reasonCode,
+    ipFamily,
+    clientIp,
+    venueId: params.venueId ?? null,
+    hasPresenceCookie: hasCookie,
+    headersPresent: {
+      xPbClientIp: Boolean(xPbIp),
+      xForwardedForCount: xff ? xff.split(',').length : 0,
+      xRealIp: Boolean(xRealIp),
+    },
+    userAgentHint: ua.slice(0, 80),
+  });
 }
 
 /**
@@ -208,12 +291,27 @@ export function checkPresence(
   }
 
   // mode === 'enforce'
+  if (isVerified) {
+    return {
+      mode: 'enforce',
+      verified: true,
+      required: true,
+      expiresAt: validPayload ? new Date(validPayload.expiresAt * 1000).toISOString() : undefined,
+    };
+  }
+
+  const failure = classifyPresenceFailure(clientIp, Boolean(presenceCookie), Boolean(validPayload));
+
   return {
     mode: 'enforce',
-    verified: isVerified,
+    verified: false,
     required: true,
-    expiresAt: validPayload ? new Date(validPayload.expiresAt * 1000).toISOString() : undefined,
-    reason: isVerified ? undefined : 'Conectate al Wi-Fi de Punto Burger para continuar jugando.',
+    reason: failure.message,
+    reasonCode: failure.reasonCode,
+    wifi: {
+      ssid: VENUE_WIFI_SSID,
+      password: VENUE_WIFI_PASSWORD,
+    },
   };
 }
 

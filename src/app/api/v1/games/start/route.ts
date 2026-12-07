@@ -23,8 +23,20 @@ export async function POST(request: NextRequest) {
   const db = getDb();
 
   try {
+    let deferActivation = false;
+    try {
+      const body = (await request.json()) as { deferActivation?: boolean } | null;
+      deferActivation = Boolean(body?.deferActivation);
+    } catch {
+      // Cuerpo vacío o no JSON: mantener compatibilidad directa
+    }
+
     await assertCompetitionPresence(db, sessionCookie, request.headers, request.cookies);
-    const result = await startGame(db, sessionCookie);
+    const result = await startGame(
+      db,
+      sessionCookie,
+      deferActivation ? { deferActivation: true } : undefined
+    );
 
     if (result.question) {
       result.question.serverNow = new Date().toISOString();

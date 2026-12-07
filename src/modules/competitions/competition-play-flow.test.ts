@@ -288,9 +288,9 @@ describe('Competition Play Flow (PPA-HOTFIX-003)', () => {
     expect(startResult.ok).toBe(true);
     expect(startResult.game.status).toBe('active');
     expect(startResult.game.currentPosition).toBe(1);
-    expect(startResult.question.position).toBe(1);
-    expect(startResult.question.difficulty).toBe('initial');
-    expect(startResult.question.prompt).toBe('Pregunta de competencia 1');
+    expect(startResult.question?.position).toBe(1);
+    expect(startResult.question?.difficulty).toBe('initial');
+    expect(startResult.question?.prompt).toBe('Pregunta de competencia 1');
     expect(gameSessionState.status).toBe('active');
   });
 

@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import {
   getClientIp,
   isIpAllowed,
+  normalizeIp,
   signPresenceToken,
   verifyPresenceToken,
   checkPresence,
@@ -69,6 +70,12 @@ describe('Wi-Fi Presence Infrastructure', () => {
       expect(isIpAllowed('192.168.2.1', allowed)).toBe(false);
       expect(isIpAllowed('10.254.1.1', allowed)).toBe(true);
       expect(isIpAllowed('11.0.0.1', allowed)).toBe(false);
+    });
+
+    it('normalizes IPv4-mapped IPv6 addresses (::ffff:x.x.x.x)', () => {
+      expect(normalizeIp('::ffff:186.0.248.37')).toBe('186.0.248.37');
+      expect(isIpAllowed('::ffff:186.0.248.37', '186.0.248.37, 186.0.248.60')).toBe(true);
+      expect(isIpAllowed('::ffff:186.0.248.99', '186.0.248.37, 186.0.248.60')).toBe(false);
     });
   });
 
@@ -168,7 +175,22 @@ describe('Wi-Fi Presence Infrastructure', () => {
       expect(res.mode).toBe('enforce');
       expect(res.verified).toBe(false);
       expect(res.required).toBe(true);
-      expect(res.reason).toContain('Conectate al Wi-Fi');
+      expect(res.reason).toContain('Punto Burger');
+      expect(res.reason).toContain('papasfritas');
+      expect(res.reasonCode).toBe('ip_not_allowed');
+      expect(res.wifi).toEqual({ ssid: 'Punto Burger', password: 'papasfritas' });
+    });
+
+    it('detects unlisted IPv6 addresses with ipv6_unlisted reasonCode', () => {
+      env.VENUE_PRESENCE_MODE = 'enforce';
+      env.VENUE_ALLOWED_PUBLIC_IPS = '186.0.248.37, 186.0.248.60';
+      const headers = new Headers({ 'x-real-ip': '2800:810:486:1234::1' });
+      const cookies = { get: () => undefined };
+
+      const res = checkPresence(headers, cookies);
+      expect(res.verified).toBe(false);
+      expect(res.reasonCode).toBe('ipv6_unlisted');
+      expect(res.wifi).toEqual({ ssid: 'Punto Burger', password: 'papasfritas' });
     });
 
     it('returns verified=true when valid cookie is present in mode=enforce', () => {

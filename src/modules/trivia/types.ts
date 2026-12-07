@@ -87,6 +87,7 @@ export interface AnswerFeedbackView {
 
 export interface GameStateResult {
   ok: true;
+  pendingActivation?: boolean;
   game: {
     id: string;
     status: 'created' | 'active' | 'completed' | 'abandoned' | 'invalidated';
@@ -117,6 +118,22 @@ export interface GameStateResult {
 
 export interface StartGameResult {
   ok: true;
+  pendingActivation?: boolean;
+  game: {
+    id: string;
+    status: 'active';
+    currentQuestionIndex: number;
+    currentPosition: number;
+  };
+  question: ActiveQuestionView | null;
+  timing?: {
+    prepDurationMs: number;
+  };
+}
+
+export interface ActivateQuestionResult {
+  ok: true;
+  alreadyActivated: boolean;
   game: {
     id: string;
     status: 'active';
@@ -124,6 +141,9 @@ export interface StartGameResult {
     currentPosition: number;
   };
   question: ActiveQuestionView;
+  timing: {
+    activationDurationMs: number;
+  };
 }
 
 export interface SubmitAnswerResult {
@@ -136,10 +156,14 @@ export interface AdvanceGameResult {
   ok: true;
   advanced: boolean;
   completed: boolean;
+  pendingActivation?: boolean;
   next?: string;
   currentQuestionIndex?: number;
   currentPosition?: number;
-  question?: ActiveQuestionView;
+  question?: ActiveQuestionView | null;
+  timing?: {
+    prepDurationMs: number;
+  };
 }
 
 export interface DifficultyBreakdown {

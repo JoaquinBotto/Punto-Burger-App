@@ -49,7 +49,7 @@ import {
 import { resolveSessionFromCookie } from '@/modules/sessions';
 import { SessionNotFoundError } from '@/modules/trivia/errors';
 import { getGroupByTableSessionId } from '@/db/repositories/groups.repository';
-import { checkPresence } from '@/lib/security/presence';
+import { checkPresence, logPresenceRejection } from '@/lib/security/presence';
 import { env } from '@/lib/env';
 import { buildAssignmentPlan } from '@/modules/trivia/assignment-plan';
 import { defaultRng } from '@/modules/trivia/question-selection';
@@ -312,7 +312,16 @@ export async function joinCompetition(
   // 1. Validar presencia Wi-Fi
   const presence = checkPresence(requestContext.headers, requestContext.cookies, session.venueId);
   if (presence.mode === 'enforce' && !presence.verified) {
-    throw new PresenceRequiredError();
+    if (presence.reasonCode) {
+      logPresenceRejection({
+        endpoint: 'joinCompetition',
+        headers: requestContext.headers,
+        cookies: requestContext.cookies,
+        venueId: session.venueId,
+        reasonCode: presence.reasonCode,
+      });
+    }
+    throw new PresenceRequiredError(presence.reason);
   }
 
   // 2. Obtener competencia actual
@@ -668,7 +677,16 @@ export async function startNextCompetitionRound(
   // Validar presencia Wi-Fi
   const presence = checkPresence(requestContext.headers, requestContext.cookies, session.venueId);
   if (presence.mode === 'enforce' && !presence.verified) {
-    throw new PresenceRequiredError();
+    if (presence.reasonCode) {
+      logPresenceRejection({
+        endpoint: 'prepareNextCompetitionRound',
+        headers: requestContext.headers,
+        cookies: requestContext.cookies,
+        venueId: session.venueId,
+        reasonCode: presence.reasonCode,
+      });
+    }
+    throw new PresenceRequiredError(presence.reason);
   }
 
   const entry = await getCompetitionEntryByTableSessionId(db, session.id);
@@ -854,7 +872,16 @@ export async function assertCompetitionPresence(
 
   const presence = checkPresence(headers, cookies, session.venueId);
   if (!presence.verified) {
-    throw new PresenceRequiredError();
+    if (presence.reasonCode) {
+      logPresenceRejection({
+        endpoint: 'assertCompetitionPresence',
+        headers,
+        cookies,
+        venueId: session.venueId,
+        reasonCode: presence.reasonCode,
+      });
+    }
+    throw new PresenceRequiredError(presence.reason);
   }
 }
 
